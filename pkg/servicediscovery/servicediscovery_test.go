@@ -1,9 +1,11 @@
 package servicediscovery
 
 import (
+	"bytes"
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -454,4 +456,37 @@ func TestServiceDiscoveryV4ParseErrorIsSurfaced(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid response")
 	assert.Contains(t, err.Error(), "json")
+}
+
+func TestWriteServiceDiscoveryResponse(t *testing.T) {
+	for _, name := range []string{"uncached", "cached"} {
+		t.Run(name, func(t *testing.T) {
+			discovery := v4.NewServiceDiscoveryServerV4(v4.ServicesV4{ApiServerUrl: "https://api.test.com"})
+			wantBody := fmt.Sprintf(`{"version":"v4","response":%s}`, discovery.GetResponse())
+			if name == "cached" {
+				wantBody = `{"version":"v4","response":{"api-server":"https://cached.test.com"}}`
+				discovery.CacheResponse([]byte(wantBody))
+			}
+
+			var errorLog bytes.Buffer
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				WriteServiceDiscoveryResponse(w, discovery)
+			}))
+			server.Config.ErrorLog = log.New(&errorLog, "", 0)
+			server.Start()
+			defer server.Close()
+
+			resp, err := server.Client().Get(server.URL)
+			require.NoError(t, err)
+			body, err := io.ReadAll(resp.Body)
+			assert.NoError(t, resp.Body.Close())
+			require.NoError(t, err)
+			server.Close() // Wait for the handler before inspecting the log.
+
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
+			assert.Equal(t, "application/json", resp.Header.Get("Content-Type"))
+			assert.JSONEq(t, wantBody, string(body))
+			assert.Empty(t, errorLog.String())
+		})
+	}
 }
